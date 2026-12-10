@@ -322,6 +322,8 @@ export class Shipments implements OnInit {
       next: () => {
         this.simulatingShipmentId = null;
         this.changeDetector.detectChanges();
+        setTimeout(() => void this.realtimeService.refreshFromServer(), 600);
+        setTimeout(() => void this.realtimeService.refreshFromServer(), 1500);
       },
       error: (error) => {
         console.error('Error iniciando simulación GPS:', error);
