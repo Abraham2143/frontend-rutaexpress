@@ -1,11 +1,13 @@
 import {
   ChangeDetectorRef,
   Component,
-  OnInit
+  OnInit,
+  effect
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 
 import { RoleService, UserRole } from '../../core/role';
 import {
@@ -15,6 +17,7 @@ import {
   ShipmentStatus
 } from '../../service/shipments.service';
 import { CatalogService } from '../../service/catalog.service';
+import { GpsPoint, RealtimeService } from '../../service/realtime.service';
 
 export interface ProcessStep {
   key: ShipmentStatus;
@@ -49,6 +52,15 @@ export class Shipments implements OnInit {
   loading = false;
   saving = false;
   errorMessage = '';
+
+  /* =====================================================
+     SIMULACIÓN GPS EN TIEMPO REAL
+  ===================================================== */
+  simulatingShipmentId: number | null = null;
+  activeGpsShipmentId: number | null = null;
+  private cachedMapShipmentId: number | null = null;
+  private cachedMapCoords = '';
+  private cachedMapUrl: SafeResourceUrl | null = null;
 
   /* =====================================================
      MODAL CAMBIO DE ESTADO Y OBSERVACIONES (SOLO EN RUTA)
@@ -130,12 +142,27 @@ export class Shipments implements OnInit {
 
   constructor(
     public roleService: RoleService,
+    public realtimeService: RealtimeService,
     private shipmentsService: ShipmentsService,
     private catalogService: CatalogService,
+    private sanitizer: DomSanitizer,
     private changeDetector: ChangeDetectorRef
-  ) {}
+  ) {
+    effect(() => {
+      const tick = this.realtimeService.shipmentUpdateTick();
+      const latest = this.realtimeService.latestGps();
+      if (latest) {
+        this.activeGpsShipmentId = latest.shipmentId;
+      }
+      if (tick > 0) {
+        this.refreshShipmentsSilently();
+      }
+      this.changeDetector.detectChanges();
+    });
+  }
 
   ngOnInit(): void {
+    void this.realtimeService.connect();
     this.loadShipments();
     this.loadCatalogServices();
   }
@@ -244,6 +271,7 @@ export class Shipments implements OnInit {
       next: (shipments) => {
         const deletedIds = this.getDeletedIds();
         this.shipments = shipments.filter(s => !deletedIds.includes(s.id));
+        this.syncSelectedDetailShipment();
         this.loading = false;
         this.changeDetector.detectChanges();
       },
@@ -254,6 +282,98 @@ export class Shipments implements OnInit {
         this.changeDetector.detectChanges();
       }
     });
+  }
+
+  refreshShipmentsSilently(): void {
+    this.shipmentsService.getShipments().subscribe({
+      next: (shipments) => {
+        const deletedIds = this.getDeletedIds();
+        this.shipments = shipments.filter(s => !deletedIds.includes(s.id));
+        this.syncSelectedDetailShipment();
+        this.changeDetector.detectChanges();
+      },
+      error: () => {
+        // Silencioso en refrescos automáticos SSE
+      }
+    });
+  }
+
+  private syncSelectedDetailShipment(): void {
+    if (!this.selectedShipmentForDetail) return;
+    const updated = this.shipments.find(
+      s => s.id === this.selectedShipmentForDetail?.id
+    );
+    if (updated) {
+      this.selectedShipmentForDetail = updated;
+    }
+  }
+
+  /* =====================================================
+     SIMULACIÓN Y SEGUIMIENTO GPS EN VIVO
+  ===================================================== */
+  simulateGps(shipment: ShipmentResponse): void {
+    if (this.simulatingShipmentId === shipment.id) return;
+
+    this.simulatingShipmentId = shipment.id;
+    this.activeGpsShipmentId = shipment.id;
+    this.errorMessage = '';
+
+    this.shipmentsService.simulateGps(shipment.id).subscribe({
+      next: () => {
+        this.simulatingShipmentId = null;
+        this.changeDetector.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error iniciando simulación GPS:', error);
+        this.errorMessage = this.getErrorMessage(
+          error,
+          'No fue posible iniciar la simulación GPS.'
+        );
+        this.simulatingShipmentId = null;
+        this.changeDetector.detectChanges();
+      }
+    });
+  }
+
+  get activeGpsPoint(): GpsPoint | null {
+    const gpsMap = this.realtimeService.gpsByShipment();
+    if (this.activeGpsShipmentId && gpsMap[this.activeGpsShipmentId]) {
+      return gpsMap[this.activeGpsShipmentId];
+    }
+    return this.realtimeService.latestGps();
+  }
+
+  get activeGpsShipment(): ShipmentResponse | null {
+    const point = this.activeGpsPoint;
+    if (!point) return null;
+    return this.shipments.find(s => s.id === point.shipmentId) ?? null;
+  }
+
+  getGpsForShipment(shipmentId: number): GpsPoint | null {
+    return this.realtimeService.gpsByShipment()[shipmentId] ?? null;
+  }
+
+  getGpsMapUrl(point: GpsPoint): SafeResourceUrl {
+    const coordsKey = `${point.lat.toFixed(5)},${point.lng.toFixed(5)}`;
+    if (
+      this.cachedMapUrl &&
+      this.cachedMapShipmentId === point.shipmentId &&
+      this.cachedMapCoords === coordsKey
+    ) {
+      return this.cachedMapUrl;
+    }
+
+    const delta = 0.012;
+    const minLng = point.lng - delta;
+    const minLat = point.lat - delta;
+    const maxLng = point.lng + delta;
+    const maxLat = point.lat + delta;
+
+    const rawUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${point.lat}%2C${point.lng}`;
+    this.cachedMapShipmentId = point.shipmentId;
+    this.cachedMapCoords = coordsKey;
+    this.cachedMapUrl = this.sanitizer.bypassSecurityTrustResourceUrl(rawUrl);
+    return this.cachedMapUrl;
   }
 
   /* =====================================================
