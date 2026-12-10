@@ -42,6 +42,7 @@ export class RealtimeService implements OnDestroy {
   private isConnecting = false;
   private historyLoaded = false;
   private manuallyClosed = false;
+  private consecutiveErrors = 0;
   private seenNotificationKeys = new Set<string>();
 
   readonly connected = signal<boolean>(false);
@@ -122,28 +123,41 @@ export class RealtimeService implements OnDestroy {
     const es = new EventSource(streamUrl);
     this.eventSource = es;
 
+    es.onopen = () => {
+      this.consecutiveErrors = 0;
+      this.connected.set(true);
+    };
+
     es.addEventListener('connected', () => {
+      this.consecutiveErrors = 0;
       this.connected.set(true);
     });
 
     es.addEventListener('notification', (event: MessageEvent) => {
+      this.consecutiveErrors = 0;
       this.handleIncomingNotification('notification', event.data);
     });
 
     es.addEventListener('warehouse', (event: MessageEvent) => {
+      this.consecutiveErrors = 0;
       this.handleIncomingNotification('warehouse', event.data);
     });
 
     es.addEventListener('label', (event: MessageEvent) => {
+      this.consecutiveErrors = 0;
       this.handleIncomingNotification('label', event.data);
     });
 
     es.addEventListener('gps', (event: MessageEvent) => {
+      this.consecutiveErrors = 0;
       this.handleIncomingGps(event.data, true);
     });
 
     es.onerror = () => {
-      this.connected.set(false);
+      this.consecutiveErrors += 1;
+      if (this.consecutiveErrors >= 3) {
+        this.connected.set(false);
+      }
       es.close();
       if (this.eventSource === es) {
         this.eventSource = null;
@@ -159,7 +173,7 @@ export class RealtimeService implements OnDestroy {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.openEventSource();
-    }, 3000);
+    }, 1000);
   }
 
   private async acquireAccessToken(): Promise<string | null> {
@@ -186,11 +200,13 @@ export class RealtimeService implements OnDestroy {
       const items = await firstValueFrom(
         this.http.get<RealtimeEventEnvelope[]>(url)
       );
+
+      this.consecutiveErrors = 0;
+      this.connected.set(true);
+
       if (!Array.isArray(items) || items.length === 0) {
         return;
       }
-
-      this.connected.set(true);
 
       const newNotifications: RealtimeNotificationItem[] = [];
       for (const item of items) {
