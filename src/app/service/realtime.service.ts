@@ -39,7 +39,8 @@ export class RealtimeService implements OnDestroy {
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private isConnecting = false;
+  private historyLoaded = false;
   private manuallyClosed = false;
   private seenNotificationKeys = new Set<string>();
 
@@ -54,18 +55,21 @@ export class RealtimeService implements OnDestroy {
   );
 
   async connect(): Promise<void> {
-    if (API_CONFIG.useMocks || this.eventSource) {
+    if (API_CONFIG.useMocks || this.eventSource || this.isConnecting) {
       return;
     }
 
+    this.isConnecting = true;
     this.manuallyClosed = false;
-    await this.loadRecentHistory(true);
-    await this.openEventSource();
 
-    if (!this.syncTimer) {
-      this.syncTimer = setInterval(() => {
-        void this.loadRecentHistory(false);
-      }, 6000);
+    try {
+      if (!this.historyLoaded) {
+        this.historyLoaded = true;
+        await this.loadRecentHistory(true);
+      }
+      await this.openEventSource();
+    } finally {
+      this.isConnecting = false;
     }
   }
 
@@ -75,13 +79,10 @@ export class RealtimeService implements OnDestroy {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    this.isConnecting = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-    if (this.syncTimer) {
-      clearInterval(this.syncTimer);
-      this.syncTimer = null;
     }
     if (this.eventSource) {
       this.eventSource.close();
@@ -107,7 +108,7 @@ export class RealtimeService implements OnDestroy {
   }
 
   private async openEventSource(): Promise<void> {
-    if (this.manuallyClosed) {
+    if (this.manuallyClosed || this.eventSource) {
       return;
     }
 
