@@ -1,19 +1,41 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, effect, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
 import { Router, RouterOutlet } from '@angular/router';
 import { MsalService } from '@azure/msal-angular';
+import {
+  RealtimeNotificationItem,
+  RealtimeService
+} from './service/realtime.service';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet],
+  imports: [CommonModule, RouterOutlet],
   templateUrl: './app.html',
   styleUrl: './app.css'
 })
 export class App implements OnInit {
+  isAuthenticated = signal<boolean>(false);
+  drawerOpen = signal<boolean>(false);
+  activeToast = signal<RealtimeNotificationItem | null>(null);
+
+  private lastToastId: string | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(
     private authService: MsalService,
-    private router: Router
-  ) {}
+    private router: Router,
+    public realtimeService: RealtimeService
+  ) {
+    effect(() => {
+      const items = this.realtimeService.notifications();
+      const latest = items[0];
+      if (latest && !latest.read && latest.id !== this.lastToastId) {
+        this.lastToastId = latest.id;
+        this.showToast(latest);
+      }
+    });
+  }
 
   ngOnInit(): void {
     this.authService
@@ -29,6 +51,8 @@ export class App implements OnInit {
           const currentPath = this.router.url.split(/[?#]/, 1)[0];
 
           if (!account) {
+            this.isAuthenticated.set(false);
+            this.realtimeService.disconnect();
             if (currentPath === '/auth/callback') {
               void this.router.navigateByUrl('/login', { replaceUrl: true });
             }
@@ -36,6 +60,8 @@ export class App implements OnInit {
           }
 
           this.authService.instance.setActiveAccount(account);
+          this.isAuthenticated.set(true);
+          void this.realtimeService.connect();
 
           if (
             result?.account ||
@@ -49,12 +75,55 @@ export class App implements OnInit {
         },
         error: (error) => {
           console.error('Error al procesar el redirect de MSAL:', error);
+          this.isAuthenticated.set(false);
 
           if (this.router.url.startsWith('/auth/callback')) {
             void this.router.navigateByUrl('/login', { replaceUrl: true });
           }
         }
       });
+  }
+
+  toggleDrawer(): void {
+    const next = !this.drawerOpen();
+    this.drawerOpen.set(next);
+    if (next) {
+      this.realtimeService.markAllAsRead();
+    }
+  }
+
+  closeDrawer(): void {
+    this.drawerOpen.set(false);
+  }
+
+  dismissToast(): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.activeToast.set(null);
+  }
+
+  getCategoryLabel(category: RealtimeNotificationItem['category']): string {
+    switch (category) {
+      case 'warehouse':
+        return 'Bodega';
+      case 'label':
+        return 'Etiqueta PDF';
+      default:
+        return 'Notificación';
+    }
+  }
+
+  private showToast(item: RealtimeNotificationItem): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+    }
+    this.activeToast.set(item);
+    this.toastTimer = setTimeout(() => {
+      this.activeToast.set(null);
+      this.toastTimer = null;
+    }, 6000);
   }
 }
 

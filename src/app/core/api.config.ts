@@ -21,7 +21,10 @@ export const API_CONFIG = {
       '/api/analytics',
 
     kafka:
-      '/api/kafka'
+      '/api/kafka',
+
+    realtime:
+      '/api/realtime'
 
   }
 

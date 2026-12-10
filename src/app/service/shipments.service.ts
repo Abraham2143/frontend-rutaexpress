@@ -1,130 +1,846 @@
-import { Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
-import { API_CONFIG } from '../core/api.config';
+import {
+  ChangeDetectorRef,
+  Component,
+  OnInit,
+  effect
+} from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 
-/* =====================================================
-   ESTADOS
-===================================================== */
-export type ShipmentStatus =
-  | 'CREADO'
-  | 'ACEPTADO'
-  | 'EN_BODEGA'
-  | 'EN_RUTA'
-  | 'ENTREGADO'
-  | 'CANCELADO';
+import { RoleService, UserRole } from '../../core/role';
+import {
+  CreateShipmentRequest,
+  ShipmentResponse,
+  ShipmentsService,
+  ShipmentStatus
+} from '../../service/shipments.service';
+import { CatalogService } from '../../service/catalog.service';
+import { GpsPoint, RealtimeService } from '../../service/realtime.service';
 
-/* =====================================================
-   RESPUESTA DEL BACKEND
-===================================================== */
-export interface ShipmentResponse {
-  id: number;
-  trackingNumber: string;
-  clienteId: string;
-  destinatarioNombre: string;
-  destinatarioEmail: string;
-  direccionOrigen: string;
-  direccionDestino: string;
-  servicioId: number;
-  status: ShipmentStatus;
-  fechaCreacion: string;
-  fechaAceptacion: string | null;
-  fechaEntrega: string | null;
-  creadoPor: string;
-  ultimoComentario?: string | null;
+export interface ProcessStep {
+  key: ShipmentStatus;
+  stepNumber: number;
+  title: string;
+  description: string;
 }
 
-/* =====================================================
-   CREAR ENVÍO
-===================================================== */
-export interface CreateShipmentRequest {
-  clienteId: string;
-  destinatarioNombre: string;
-  destinatarioEmail: string;
-  direccionOrigen: string;
-  direccionDestino: string;
-  servicioId: number;
-}
-
-/* =====================================================
-   CAMBIAR ESTADO
-===================================================== */
-export interface UpdateShipmentStatusRequest {
-  status: ShipmentStatus;
-  comment?: string;
-}
-
-/* =====================================================
-   SERVICIO
-===================================================== */
-@Injectable({
-  providedIn: 'root'
+@Component({
+  selector: 'app-shipments',
+  imports: [
+    CommonModule,
+    FormsModule,
+    RouterLink
+  ],
+  templateUrl: './shipments.html',
+  styleUrl: './shipments.css'
 })
-export class ShipmentsService {
-  private readonly apiUrl = `${API_CONFIG.baseUrl}${API_CONFIG.endpoints.shipments}`;
+export class Shipments implements OnInit {
+  private readonly DELETED_STORAGE_KEY = 'rutaexpress_deleted_shipments';
+  private readonly CATALOG_OVERRIDES_KEY = 'rutaexpress_catalog_overrides';
 
-  constructor(private http: HttpClient) {}
+  /* =====================================================
+     DATOS
+  ===================================================== */
+  shipments: ShipmentResponse[] = [];
+  catalogServices: any[] = [];
+  searchTerm = '';
+  statusFilter: 'Todos' | ShipmentStatus = 'Todos';
 
-  /* =========================
-     LISTAR ENVÍOS
-  ========================== */
-  getShipments(
-    status?: ShipmentStatus,
-    from?: string,
-    to?: string
-  ): Observable<ShipmentResponse[]> {
-    let params = new HttpParams();
+  showModal = false;
+  loading = false;
+  saving = false;
+  errorMessage = '';
 
-    if (status) {
-      params = params.set('status', status);
+  /* =====================================================
+     SIMULACIÓN GPS EN TIEMPO REAL
+  ===================================================== */
+  simulatingShipmentId: number | null = null;
+  activeGpsShipmentId: number | null = null;
+  private cachedMapShipmentId: number | null = null;
+  private cachedMapCoords = '';
+  private cachedMapUrl: SafeResourceUrl | null = null;
+
+  /* =====================================================
+     MODAL CAMBIO DE ESTADO Y OBSERVACIONES (SOLO EN RUTA)
+  ===================================================== */
+  showStatusModal = false;
+  selectedShipmentForStatus: ShipmentResponse | null = null;
+  nextStatusToApply: ShipmentStatus | null = null;
+  statusComment = '';
+
+  readonly quickObservations: string[] = [
+    'Caja presenta un agujero o abolladura leve en el costado al retirar.',
+    'Embalaje con desgaste, contenido intacto.',
+    'Caja sellada y en buen estado al retiro.'
+  ];
+
+  /* =====================================================
+     MODAL CANCELAR ENVÍO CON MOTIVO
+  ===================================================== */
+  showCancelModal = false;
+  selectedShipmentForCancel: ShipmentResponse | null = null;
+  cancelReason = '';
+
+  readonly quickCancelReasons: string[] = [
+    'Solicitud de cancelación por parte del cliente.',
+    'Error en los datos de destino o registro del pedido.',
+    'Pedido duplicado o sin disponibilidad operativa.'
+  ];
+
+  /* =====================================================
+     MODAL TRAZABILIDAD (5 PROCESOS) Y COMENTARIOS
+  ===================================================== */
+  showDetailModal = false;
+  selectedShipmentForDetail: ShipmentResponse | null = null;
+
+  readonly processSteps: ProcessStep[] = [
+    {
+      key: 'CREADO',
+      stepNumber: 1,
+      title: 'Pedido Recibido',
+      description: 'Solicitud registrada en plataforma.'
+    },
+    {
+      key: 'ACEPTADO',
+      stepNumber: 2,
+      title: 'Pedido Confirmado',
+      description: 'Orden validada para gestión logística.'
+    },
+    {
+      key: 'EN_BODEGA',
+      stepNumber: 3,
+      title: 'Llegada a Sucursal',
+      description: 'Paquete recepcionado en sucursal/bodega.'
+    },
+    {
+      key: 'EN_RUTA',
+      stepNumber: 4,
+      title: 'Retiro por Chofer',
+      description: 'Inspección de estado de la caja y traslado en ruta.'
+    },
+    {
+      key: 'ENTREGADO',
+      stepNumber: 5,
+      title: 'Entrega Realizada',
+      description: 'Pedido entregado en destino final.'
     }
-    if (from) {
-      params = params.set('from', from);
-    }
-    if (to) {
-      params = params.set('to', to);
-    }
+  ];
 
-    return this.http.get<ShipmentResponse[]>(this.apiUrl, { params });
+  /* =====================================================
+     NUEVO ENVÍO
+  ===================================================== */
+  newShipment: CreateShipmentRequest = {
+    clienteId: '',
+    destinatarioNombre: '',
+    destinatarioEmail: '',
+    direccionOrigen: '',
+    direccionDestino: '',
+    servicioId: 1
+  };
+
+  constructor(
+    public roleService: RoleService,
+    public realtimeService: RealtimeService,
+    private shipmentsService: ShipmentsService,
+    private catalogService: CatalogService,
+    private sanitizer: DomSanitizer,
+    private changeDetector: ChangeDetectorRef
+  ) {
+    effect(() => {
+      const tick = this.realtimeService.shipmentUpdateTick();
+      const latest = this.realtimeService.latestGps();
+      if (latest) {
+        this.activeGpsShipmentId = latest.shipmentId;
+      }
+      if (tick > 0) {
+        this.refreshShipmentsSilently();
+      }
+      this.changeDetector.detectChanges();
+    });
   }
 
-  /* =========================
-     BUSCAR POR ID
-  ========================== */
-  getShipmentById(id: number): Observable<ShipmentResponse> {
-    return this.http.get<ShipmentResponse>(`${this.apiUrl}/${id}`);
+  ngOnInit(): void {
+    void this.realtimeService.connect();
+    this.loadShipments();
+    this.loadCatalogServices();
   }
 
-  /* =========================
-     CREAR ENVÍO
-  ========================== */
-  createShipment(request: CreateShipmentRequest): Observable<ShipmentResponse> {
-    return this.http.post<ShipmentResponse>(this.apiUrl, request);
+  /* =====================================================
+     GESTIÓN LOCAL DE PEDIDOS OCULTOS DE LA VISTA
+  ===================================================== */
+  private getDeletedIds(): number[] {
+    try {
+      const raw = localStorage.getItem(this.DELETED_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
   }
 
-  /* =========================
-     CAMBIAR ESTADO Y COMENTARIO
-  ========================== */
-  updateStatus(
-    id: number,
-    status: ShipmentStatus,
-    comment?: string
-  ): Observable<ShipmentResponse> {
-    const request: UpdateShipmentStatusRequest = {
-      status,
-      comment
-    };
+  private saveDeletedId(id: number): void {
+    try {
+      const current = this.getDeletedIds();
+      if (!current.includes(id)) {
+        localStorage.setItem(
+          this.DELETED_STORAGE_KEY,
+          JSON.stringify([...current, id])
+        );
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }
 
-    return this.http.put<ShipmentResponse>(
-      `${this.apiUrl}/${id}/status`,
-      request
+  private applyCatalogOverrides(services: any[]): any[] {
+    try {
+      const raw = localStorage.getItem(this.CATALOG_OVERRIDES_KEY);
+      if (!raw) return services;
+      const overrides = JSON.parse(raw) as Record<string, any>;
+      return services.map(s => (overrides[s.id] ? { ...s, ...overrides[s.id] } : s));
+    } catch {
+      return services;
+    }
+  }
+
+  /* =====================================================
+     SERVICIOS ACTIVOS DEL CATÁLOGO
+  ===================================================== */
+  get activeCatalogServices(): any[] {
+    return this.catalogServices.filter(
+      service => service.status !== 'Inactivo' && service.activo !== false
     );
   }
 
-  /* =========================
-     ELIMINAR ENVÍO
-  ========================== */
-  deleteShipment(id: number): Observable<void> {
-    return this.http.delete<void>(`${this.apiUrl}/${id}`);
+  /* =====================================================
+     VALIDACIÓN DE ID DUPLICADO
+  ===================================================== */
+  get isDuplicateId(): boolean {
+    const cleanId = this.newShipment.clienteId.trim().toLowerCase();
+    if (!cleanId) return false;
+
+    return this.shipments.some(
+      s =>
+        s.status !== 'CANCELADO' &&
+        (s.clienteId || '').trim().toLowerCase() === cleanId
+    );
+  }
+
+  /* =====================================================
+     CARGAR SERVICIOS DEL CATÁLOGO (CON CAMBIOS DEL ADMIN)
+  ===================================================== */
+  loadCatalogServices(): void {
+    const fallbackServices = [
+      { id: 1, nombre: 'Estándar', name: 'Estándar', tiempoEntrega: '3 a 5 días', deliveryTime: '3 a 5 días', tarifa: 4990, fare: 4990, price: 4990, status: 'Activo', activo: true },
+      { id: 2, nombre: 'Express', name: 'Express', tiempoEntrega: '3 a 5 días', deliveryTime: '3 a 5 días', tarifa: 7990, fare: 7990, price: 7990, status: 'Activo', activo: true },
+      { id: 3, nombre: 'Same Day', name: 'Same Day', tiempoEntrega: '3 a 5 días', deliveryTime: '3 a 5 días', tarifa: 11990, fare: 11990, price: 11990, status: 'Activo', activo: true }
+    ];
+
+    this.catalogService.getServices().subscribe({
+      next: (services: any[]) => {
+        const base = services && services.length > 0 ? services : fallbackServices;
+        this.catalogServices = this.applyCatalogOverrides(base);
+
+        const active = this.activeCatalogServices;
+        if (active.length > 0 && active[0].id) {
+          this.newShipment.servicioId = active[0].id;
+        }
+        this.changeDetector.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error cargando servicios del catálogo, usando fallback:', error);
+        this.catalogServices = this.applyCatalogOverrides(fallbackServices);
+        const active = this.activeCatalogServices;
+        if (active.length > 0 && active[0].id) {
+          this.newShipment.servicioId = active[0].id;
+        }
+        this.changeDetector.detectChanges();
+      }
+    });
+  }
+
+  /* =====================================================
+     CARGAR ENVÍOS REALES
+  ===================================================== */
+  loadShipments(): void {
+    this.loading = true;
+    this.errorMessage = '';
+
+    this.shipmentsService.getShipments().subscribe({
+      next: (shipments) => {
+        const deletedIds = this.getDeletedIds();
+        this.shipments = shipments.filter(s => !deletedIds.includes(s.id));
+        this.syncSelectedDetailShipment();
+        this.loading = false;
+        this.changeDetector.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error cargando envíos:', error);
+        this.errorMessage = 'No fue posible cargar los envíos.';
+        this.loading = false;
+        this.changeDetector.detectChanges();
+      }
+    });
+  }
+
+  refreshShipmentsSilently(): void {
+    this.shipmentsService.getShipments().subscribe({
+      next: (shipments) => {
+        const deletedIds = this.getDeletedIds();
+        this.shipments = shipments.filter(s => !deletedIds.includes(s.id));
+        this.syncSelectedDetailShipment();
+        this.changeDetector.detectChanges();
+      },
+      error: () => {
+        // Silencioso en refrescos automáticos SSE
+      }
+    });
+  }
+
+  private syncSelectedDetailShipment(): void {
+    if (!this.selectedShipmentForDetail) return;
+    const updated = this.shipments.find(
+      s => s.id === this.selectedShipmentForDetail?.id
+    );
+    if (updated) {
+      this.selectedShipmentForDetail = updated;
+    }
+  }
+
+  /* =====================================================
+     SIMULACIÓN Y SEGUIMIENTO GPS EN VIVO
+  ===================================================== */
+  simulateGps(shipment: ShipmentResponse): void {
+    if (this.simulatingShipmentId === shipment.id) return;
+
+    this.simulatingShipmentId = shipment.id;
+    this.activeGpsShipmentId = shipment.id;
+    this.errorMessage = '';
+
+    this.shipmentsService.simulateGps(shipment.id).subscribe({
+      next: () => {
+        this.simulatingShipmentId = null;
+        this.changeDetector.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error iniciando simulación GPS:', error);
+        this.errorMessage = this.getErrorMessage(
+          error,
+          'No fue posible iniciar la simulación GPS.'
+        );
+        this.simulatingShipmentId = null;
+        this.changeDetector.detectChanges();
+      }
+    });
+  }
+
+  get activeGpsPoint(): GpsPoint | null {
+    const gpsMap = this.realtimeService.gpsByShipment();
+    if (this.activeGpsShipmentId && gpsMap[this.activeGpsShipmentId]) {
+      return gpsMap[this.activeGpsShipmentId];
+    }
+    return this.realtimeService.latestGps();
+  }
+
+  get activeGpsShipment(): ShipmentResponse | null {
+    const point = this.activeGpsPoint;
+    if (!point) return null;
+    return this.shipments.find(s => s.id === point.shipmentId) ?? null;
+  }
+
+  getGpsForShipment(shipmentId: number): GpsPoint | null {
+    return this.realtimeService.gpsByShipment()[shipmentId] ?? null;
+  }
+
+  getGpsMapUrl(point: GpsPoint): SafeResourceUrl {
+    const coordsKey = `${point.lat.toFixed(5)},${point.lng.toFixed(5)}`;
+    if (
+      this.cachedMapUrl &&
+      this.cachedMapShipmentId === point.shipmentId &&
+      this.cachedMapCoords === coordsKey
+    ) {
+      return this.cachedMapUrl;
+    }
+
+    const delta = 0.012;
+    const minLng = point.lng - delta;
+    const minLat = point.lat - delta;
+    const maxLng = point.lng + delta;
+    const maxLat = point.lat + delta;
+
+    const rawUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${point.lat}%2C${point.lng}`;
+    this.cachedMapShipmentId = point.shipmentId;
+    this.cachedMapCoords = coordsKey;
+    this.cachedMapUrl = this.sanitizer.bypassSecurityTrustResourceUrl(rawUrl);
+    return this.cachedMapUrl;
+  }
+
+  /* =====================================================
+     ROLES Y PERMISOS
+  ===================================================== */
+  get currentRole(): UserRole | null {
+    return this.roleService.getRole();
+  }
+
+  changeRole(role: UserRole): void {
+    this.roleService.setRole(role);
+  }
+
+  get roleName(): string {
+    if (this.currentRole === 'ADMIN') return 'Administrador';
+    if (this.currentRole === 'DISPATCHER') return 'Despachador';
+    if (this.currentRole === 'AUDITOR') return 'Auditor';
+    return 'Cliente';
+  }
+
+  get canCreateShipment(): boolean {
+    return this.roleService.canCreateShipment();
+  }
+
+  get canChangeStatus(): boolean {
+    return this.roleService.canChangeShipmentStatus();
+  }
+
+  get canAccessShipments(): boolean {
+    return this.roleService.canAccessShipments();
+  }
+
+  get canAccessCatalog(): boolean {
+    return this.roleService.canAccessCatalog();
+  }
+
+  get canAccessReports(): boolean {
+    return this.roleService.canAccessReports();
+  }
+
+  get canAccessAudit(): boolean {
+    return this.roleService.canAccessAudit();
+  }
+
+  get activeShipmentsCount(): number {
+    return this.shipments.filter(s => s.status !== 'CANCELADO').length;
+  }
+
+  get pendingCount(): number {
+    return this.shipments.filter(shipment => shipment.status === 'CREADO').length;
+  }
+
+  get filteredShipments(): ShipmentResponse[] {
+    const text = this.searchTerm.trim().toLowerCase();
+
+    return this.shipments.filter(shipment => {
+      const matchesSearch =
+        shipment.trackingNumber.toLowerCase().includes(text) ||
+        shipment.destinatarioNombre.toLowerCase().includes(text) ||
+        shipment.direccionDestino.toLowerCase().includes(text) ||
+        shipment.clienteId.toLowerCase().includes(text);
+
+      const matchesStatus =
+        this.statusFilter === 'Todos'
+          ? shipment.status !== 'CANCELADO'
+          : shipment.status === this.statusFilter;
+
+      return matchesSearch && matchesStatus;
+    });
+  }
+
+  /* =====================================================
+     MODAL CREAR ENVÍO
+  ===================================================== */
+  openModal(): void {
+    if (!this.canCreateShipment) return;
+    this.catalogServices = this.applyCatalogOverrides(this.catalogServices);
+
+    const active = this.activeCatalogServices;
+    const isCurrentActive = active.some(s => s.id === Number(this.newShipment.servicioId));
+    if (!isCurrentActive) {
+      this.newShipment.servicioId = active.length > 0 ? active[0].id : 0;
+    }
+
+    this.errorMessage = '';
+    this.showModal = true;
+  }
+
+  closeModal(): void {
+    if (this.saving) return;
+    this.showModal = false;
+  }
+
+  createShipment(): void {
+    if (!this.canCreateShipment) return;
+
+    const active = this.activeCatalogServices;
+    if (active.length === 0) {
+      this.errorMessage = 'No hay tipos de envío activos disponibles en el catálogo.';
+      return;
+    }
+
+    const selectedServiceId = Number(this.newShipment.servicioId);
+    const isServiceActive = active.some(s => s.id === selectedServiceId);
+    if (!isServiceActive) {
+      this.errorMessage = 'El tipo de servicio seleccionado está inactivo. Elige un servicio activo.';
+      return;
+    }
+
+    const missingFields: string[] = [];
+    if (!this.newShipment.clienteId.trim()) {
+      missingFields.push('ID del Pedido');
+    }
+    if (!this.newShipment.destinatarioNombre.trim()) {
+      missingFields.push('Destinatario');
+    }
+    if (!this.newShipment.destinatarioEmail.trim()) {
+      missingFields.push('Correo del destinatario');
+    }
+    if (!this.newShipment.direccionOrigen.trim()) {
+      missingFields.push('Dirección de origen');
+    }
+    if (!this.newShipment.direccionDestino.trim()) {
+      missingFields.push('Dirección de destino');
+    }
+    if (!selectedServiceId) {
+      missingFields.push('Tipo de servicio');
+    }
+
+    if (missingFields.length === 1) {
+      this.errorMessage = `Falta completar el campo: ${missingFields[0]}.`;
+      return;
+    }
+
+    if (missingFields.length > 1) {
+      this.errorMessage = `Faltan completar los siguientes campos: ${missingFields.join(', ')}.`;
+      return;
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(this.newShipment.destinatarioEmail.trim())) {
+      this.errorMessage = 'Ingresa un correo electrónico válido en el campo "Correo del destinatario".';
+      return;
+    }
+
+    if (this.isDuplicateId) {
+      this.errorMessage = `El ID "${this.newShipment.clienteId.trim()}" ya existe. Ingresa un ID diferente.`;
+      return;
+    }
+
+    const payload: CreateShipmentRequest = {
+      ...this.newShipment,
+      clienteId: this.newShipment.clienteId.trim(),
+      servicioId: selectedServiceId
+    };
+
+    this.saving = true;
+    this.errorMessage = '';
+
+    this.shipmentsService.createShipment(payload).subscribe({
+      next: (shipment) => {
+        this.shipments = [shipment, ...this.shipments];
+        this.resetForm();
+        this.saving = false;
+        this.showModal = false;
+        this.changeDetector.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error creando envío:', error);
+        this.errorMessage = this.getErrorMessage(
+          error,
+          'No fue posible registrar el envío.'
+        );
+        this.saving = false;
+        this.changeDetector.detectChanges();
+      }
+    });
+  }
+
+  private resetForm(): void {
+    const active = this.activeCatalogServices;
+    const defaultServicioId =
+      active.length > 0 && active[0].id
+        ? active[0].id
+        : 0;
+
+    this.newShipment = {
+      clienteId: '',
+      destinatarioNombre: '',
+      destinatarioEmail: '',
+      direccionOrigen: '',
+      direccionDestino: '',
+      servicioId: defaultServicioId
+    };
+  }
+
+  /* =====================================================
+     MODAL DETALLE / 5 PROCESOS Y COMENTARIOS
+  ===================================================== */
+  openDetailModal(shipment: ShipmentResponse): void {
+    this.selectedShipmentForDetail = shipment;
+    this.showDetailModal = true;
+  }
+
+  closeDetailModal(): void {
+    this.showDetailModal = false;
+    this.selectedShipmentForDetail = null;
+  }
+
+  advanceFromDetail(): void {
+    if (!this.selectedShipmentForDetail) return;
+    const target = this.selectedShipmentForDetail;
+    this.closeDetailModal();
+    this.openStatusModal(target);
+  }
+
+  getStepIndex(status: ShipmentStatus): number {
+    const order: ShipmentStatus[] = [
+      'CREADO',
+      'ACEPTADO',
+      'EN_BODEGA',
+      'EN_RUTA',
+      'ENTREGADO'
+    ];
+    return order.indexOf(status);
+  }
+
+  isStepCompleted(shipmentStatus: ShipmentStatus, stepKey: ShipmentStatus): boolean {
+    const currentIdx = this.getStepIndex(shipmentStatus);
+    const stepIdx = this.getStepIndex(stepKey);
+    return currentIdx !== -1 && stepIdx <= currentIdx;
+  }
+
+  isStepCurrent(shipmentStatus: ShipmentStatus, stepKey: ShipmentStatus): boolean {
+    return shipmentStatus === stepKey;
+  }
+
+  getStepDate(shipment: ShipmentResponse, stepKey: ShipmentStatus): string {
+    if (stepKey === 'CREADO') return this.formatDateTime(shipment.fechaCreacion);
+    if (stepKey === 'ACEPTADO') return this.formatDateTime(shipment.fechaAceptacion);
+    if (stepKey === 'ENTREGADO') return this.formatDateTime(shipment.fechaEntrega);
+    if (this.isStepCompleted(shipment.status, stepKey)) return 'Completado';
+    return 'Pendiente';
+  }
+
+  /* =====================================================
+     MODAL CAMBIO DE ESTADO Y OBSERVACIÓN (SOLO EN RUTA)
+  ===================================================== */
+  openStatusModal(shipment: ShipmentResponse): void {
+    if (!this.canChangeStatus) return;
+
+    const next = this.getNextStatus(shipment.status);
+    if (!next) return;
+
+    this.selectedShipmentForStatus = shipment;
+    this.nextStatusToApply = next;
+    this.statusComment = '';
+    this.errorMessage = '';
+    this.showStatusModal = true;
+  }
+
+  closeStatusModal(): void {
+    if (this.saving) return;
+    this.showStatusModal = false;
+    this.selectedShipmentForStatus = null;
+    this.nextStatusToApply = null;
+  }
+
+  applyQuickObservation(text: string): void {
+    this.statusComment = text;
+  }
+
+  confirmStatusChange(): void {
+    if (!this.selectedShipmentForStatus || !this.nextStatusToApply) return;
+
+    this.saving = true;
+    this.errorMessage = '';
+
+    const commentToSend =
+      this.nextStatusToApply === 'EN_RUTA' && this.statusComment.trim()
+        ? this.statusComment.trim()
+        : undefined;
+
+    this.shipmentsService
+      .updateStatus(
+        this.selectedShipmentForStatus.id,
+        this.nextStatusToApply,
+        commentToSend
+      )
+      .subscribe({
+        next: (updatedShipment) => {
+          const index = this.shipments.findIndex(
+            item => item.id === updatedShipment.id
+          );
+
+          if (index !== -1) {
+            this.shipments[index] = updatedShipment;
+            this.shipments = [...this.shipments];
+          }
+
+          this.saving = false;
+          this.closeStatusModal();
+          this.changeDetector.detectChanges();
+        },
+        error: (error) => {
+          console.error('Error cambiando estado:', error);
+          this.errorMessage = this.getErrorMessage(
+            error,
+            'No fue posible cambiar el estado.'
+          );
+          this.saving = false;
+          this.changeDetector.detectChanges();
+        }
+      });
+  }
+
+  /* =====================================================
+     MODAL CANCELAR ENVÍO CON MOTIVO
+  ===================================================== */
+  openCancelModal(shipment: ShipmentResponse): void {
+    if (!this.canChangeStatus && !this.canCreateShipment) return;
+    if (shipment.status === 'ENTREGADO' || shipment.status === 'CANCELADO') return;
+    this.selectedShipmentForCancel = shipment;
+    this.cancelReason = '';
+    this.errorMessage = '';
+    this.showCancelModal = true;
+  }
+
+  closeCancelModal(): void {
+    if (this.saving) return;
+    this.showCancelModal = false;
+    this.selectedShipmentForCancel = null;
+    this.cancelReason = '';
+  }
+
+  applyQuickCancelReason(reason: string): void {
+    this.cancelReason = reason;
+  }
+
+  confirmCancelShipment(): void {
+    if (!this.selectedShipmentForCancel) return;
+
+    this.saving = true;
+    this.errorMessage = '';
+
+    const reasonToSend = this.cancelReason.trim()
+      ? this.cancelReason.trim()
+      : undefined;
+
+    this.shipmentsService
+      .updateStatus(
+        this.selectedShipmentForCancel.id,
+        'CANCELADO',
+        reasonToSend
+      )
+      .subscribe({
+        next: (updatedShipment) => {
+          const index = this.shipments.findIndex(
+            item => item.id === updatedShipment.id
+          );
+
+          if (index !== -1) {
+            this.shipments[index] = updatedShipment;
+            this.shipments = [...this.shipments];
+          }
+
+          this.saving = false;
+          this.closeCancelModal();
+          this.changeDetector.detectChanges();
+        },
+        error: (error) => {
+          console.error('Error cancelando envío:', error);
+          this.errorMessage = this.getErrorMessage(
+            error,
+            'No fue posible cancelar el envío.'
+          );
+          this.saving = false;
+          this.changeDetector.detectChanges();
+        }
+      });
+  }
+
+  /* =====================================================
+     ELIMINAR DE LA VISTA (PEDIDOS YA FINALIZADOS)
+  ===================================================== */
+  deleteShipment(shipment: ShipmentResponse): void {
+    if (!this.canChangeStatus && !this.canCreateShipment) return;
+
+    const confirmed = window.confirm(
+      `¿Ocultar de la lista el pedido "${shipment.clienteId}" (#${shipment.trackingNumber})?`
+    );
+
+    if (!confirmed) return;
+
+    this.errorMessage = '';
+    this.saveDeletedId(shipment.id);
+    this.shipments = this.shipments.filter(item => item.id !== shipment.id);
+    this.changeDetector.detectChanges();
+  }
+
+  /* =====================================================
+     UTILIDADES DE ESTADO Y FORMATO
+  ===================================================== */
+  getNextStatus(status: ShipmentStatus): ShipmentStatus | null {
+    switch (status) {
+      case 'CREADO': return 'ACEPTADO';
+      case 'ACEPTADO': return 'EN_BODEGA';
+      case 'EN_BODEGA': return 'EN_RUTA';
+      case 'EN_RUTA': return 'ENTREGADO';
+      default: return null;
+    }
+  }
+
+  getActionLabel(status: ShipmentStatus): string {
+    switch (status) {
+      case 'CREADO': return 'Confirmar pedido';
+      case 'ACEPTADO': return 'Ingresar a sucursal';
+      case 'EN_BODEGA': return 'Retiro chofer (Ruta)';
+      case 'EN_RUTA': return 'Marcar entregado';
+      case 'ENTREGADO': return 'Completado';
+      case 'CANCELADO': return 'Cancelado';
+    }
+  }
+
+  getStatusLabel(status: ShipmentStatus | null): string {
+    if (!status) return '-';
+    switch (status) {
+      case 'CREADO': return '1. Recibido (Pendiente)';
+      case 'ACEPTADO': return '2. Confirmado';
+      case 'EN_BODEGA': return '3. En sucursal';
+      case 'EN_RUTA': return '4. En ruta';
+      case 'ENTREGADO': return '5. Entregado';
+      case 'CANCELADO': return 'Cancelado';
+    }
+  }
+
+  getServiceName(servicioId: number): string {
+    const found = this.catalogServices.find(s => s.id === servicioId);
+    if (found) {
+      return found.nombre || found.name || `Servicio #${servicioId}`;
+    }
+    return `Servicio #${servicioId}`;
+  }
+
+  formatDate(date: string | null): string {
+    if (!date) return '-';
+    const parsedDate = new Date(date);
+    if (Number.isNaN(parsedDate.getTime())) return date;
+    return parsedDate.toLocaleDateString('es-CL');
+  }
+
+  formatDateTime(date: string | null): string {
+    if (!date) return '-';
+    const parsedDate = new Date(date);
+    if (Number.isNaN(parsedDate.getTime())) return date;
+    return parsedDate.toLocaleString('es-CL', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  }
+
+  private getErrorMessage(error: any, fallback: string): string {
+    if (typeof error?.error === 'string') return error.error;
+    if (error?.error?.message) return error.error.message;
+    return fallback;
   }
 }
