@@ -110,8 +110,6 @@ export class App implements OnInit {
         return 'Bodega';
       case 'label':
         return 'Etiqueta PDF';
-      case 'gps':
-        return 'GPS';
       case 'catalog':
         return 'Catálogo';
       default:
@@ -125,8 +123,6 @@ export class App implements OnInit {
         return '#fef3c7';
       case 'label':
         return '#f3e8ff';
-      case 'gps':
-        return '#dcfce7';
       case 'catalog':
         return '#e0f2fe';
       default:
@@ -140,8 +136,6 @@ export class App implements OnInit {
         return '#92400e';
       case 'label':
         return '#6b21a8';
-      case 'gps':
-        return '#166534';
       case 'catalog':
         return '#075985';
       default:

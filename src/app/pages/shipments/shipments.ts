@@ -568,7 +568,7 @@ export class Shipments implements OnInit {
           shipmentId: shipment.id,
           title: `Nuevo Envío Registrado (${shipment.clienteId})`,
           message: `Tracking #${shipment.trackingNumber} · Destino: ${shipment.direccionDestino}`,
-          dedupId: `create|${shipment.id}|${shipment.trackingNumber}`
+          dedupId: `shipment|${shipment.id}|CREADO`
         });
         this.resetForm();
         this.saving = false;
@@ -716,9 +716,9 @@ export class Shipments implements OnInit {
           this.realtimeService.pushActivity({
             category,
             shipmentId: updatedShipment.id,
-            title: `Actualización de Envío #${updatedShipment.id}`,
+            title: `Actualización de Envío (${updatedShipment.clienteId})`,
             message: `Estado actualizado a ${statusLabel}${obsDetail}`,
-            dedupId: `${category}|${updatedShipment.id}|${appliedStatus}`
+            dedupId: `shipment|${updatedShipment.id}|${appliedStatus}`
           });
 
           this.saving = false;
@@ -798,7 +798,7 @@ export class Shipments implements OnInit {
             message: reasonToSend
               ? `Motivo: ${reasonToSend}`
               : 'Pedido marcado como Cancelado.',
-            dedupId: `cancel|${updatedShipment.id}`
+            dedupId: `shipment|${updatedShipment.id}|CANCELADO`
           });
 
           this.saving = false;
