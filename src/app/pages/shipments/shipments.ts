@@ -155,6 +155,12 @@ export class Shipments implements OnInit {
       }
       this.changeDetector.detectChanges();
     });
+
+    effect(() => {
+      this.realtimeService.gpsUpdateTick();
+      this.realtimeService.gpsByShipment();
+      this.changeDetector.detectChanges();
+    });
   }
 
   ngOnInit(): void {
@@ -292,7 +298,7 @@ export class Shipments implements OnInit {
         this.changeDetector.detectChanges();
       },
       error: () => {
-        // Silencioso en refrescos automáticos SSE
+        // Silencioso en refrescos automáticos
       }
     });
   }
@@ -320,6 +326,9 @@ export class Shipments implements OnInit {
       return;
     }
 
+    const previousTimestamp =
+      this.realtimeService.gpsByShipment()[shipment.id]?.timestamp;
+
     this.simulatingShipmentId = shipment.id;
     this.activeGpsShipmentId = shipment.id;
     this.errorMessage = '';
@@ -328,8 +337,19 @@ export class Shipments implements OnInit {
       next: () => {
         this.simulatingShipmentId = null;
         this.changeDetector.detectChanges();
-        setTimeout(() => void this.realtimeService.refreshFromServer(), 500);
-        setTimeout(() => void this.realtimeService.refreshFromServer(), 1300);
+
+        [350, 900, 1600, 2600].forEach((delay) => {
+          setTimeout(async () => {
+            const currentTs =
+              this.realtimeService.gpsByShipment()[shipment.id]?.timestamp;
+            if (currentTs && currentTs !== previousTimestamp) {
+              this.changeDetector.detectChanges();
+              return;
+            }
+            await this.realtimeService.refreshFromServer();
+            this.changeDetector.detectChanges();
+          }, delay);
+        });
       },
       error: (error) => {
         console.error('Error consultando GPS:', error);

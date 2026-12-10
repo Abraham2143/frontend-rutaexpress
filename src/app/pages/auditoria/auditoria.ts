@@ -1,10 +1,17 @@
-import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  OnDestroy,
+  OnInit,
+  effect
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { MsalService } from '@azure/msal-angular';
 import { RoleService } from '../../core/role';
 import { KafkaAnalyticsService, KafkaTopicItem } from '../../service/kafka-analytics.service';
+import { RealtimeService } from '../../service/realtime.service';
 
 @Component({
   selector: 'app-auditoria',
@@ -13,7 +20,7 @@ import { KafkaAnalyticsService, KafkaTopicItem } from '../../service/kafka-analy
   templateUrl: './auditoria.html',
   styleUrl: './auditoria.css'
 })
-export class Auditoria implements OnInit {
+export class Auditoria implements OnInit, OnDestroy {
   userName = 'Usuario';
   userEmail = '';
   userInitial = 'U';
@@ -34,12 +41,23 @@ export class Auditoria implements OnInit {
   topicos: KafkaTopicItem[] = [];
   eventos: Array<{ eventId: string; shipmentId: string; estado: string; fecha: string }> = [];
 
+  private liveSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private lastEventosSignature = '';
+
   constructor(
     private authService: MsalService,
     public roleService: RoleService,
+    public realtimeService: RealtimeService,
     private kafkaService: KafkaAnalyticsService,
     private cdr: ChangeDetectorRef
-  ) {}
+  ) {
+    effect(() => {
+      const tick = this.realtimeService.shipmentUpdateTick();
+      if (tick > 0) {
+        this.cargarEventos(true);
+      }
+    });
+  }
 
   ngOnInit(): void {
     const account =
@@ -52,12 +70,27 @@ export class Auditoria implements OnInit {
       this.userInitial = this.userName.charAt(0).toUpperCase();
     }
 
+    void this.realtimeService.connect();
     this.cargarTopicos();
     this.cargarEventos();
+
+    this.liveSyncTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      this.cargarEventos(true);
+    }, 3000);
   }
 
-  cargarTopicos(): void {
-    this.loadingTopics = true;
+  ngOnDestroy(): void {
+    if (this.liveSyncTimer) {
+      clearInterval(this.liveSyncTimer);
+      this.liveSyncTimer = null;
+    }
+  }
+
+  cargarTopicos(silent = false): void {
+    if (!silent) {
+      this.loadingTopics = true;
+    }
     this.kafkaService.getTopics().subscribe({
       next: (lista) => {
         this.topicos = lista.filter((t) => !t.nombre.startsWith('__'));
@@ -66,18 +99,22 @@ export class Auditoria implements OnInit {
       },
       error: (err) => {
         console.error('Error listando tópicos Kafka:', err);
-        this.errorMessage = 'No se pudieron cargar los tópicos del clúster Kafka.';
+        if (!silent) {
+          this.errorMessage = 'No se pudieron cargar los tópicos del clúster Kafka.';
+        }
         this.loadingTopics = false;
         this.cdr.detectChanges();
       }
     });
   }
 
-  cargarEventos(): void {
-    this.loadingEvents = true;
+  cargarEventos(silent = false): void {
+    if (!silent) {
+      this.loadingEvents = true;
+    }
     this.kafkaService.getRecentEvents(20).subscribe({
       next: (lista) => {
-        this.eventos = (lista ?? []).map((ev, idx) => {
+        const mapped = (lista ?? []).map((ev, idx) => {
           const rawFecha = String(
             ev.occurredAt ?? ev.processedAt ?? ev.timestamp ?? ev.createdAt ?? '-'
           );
@@ -88,6 +125,13 @@ export class Auditoria implements OnInit {
             fecha: this.formatearFecha(rawFecha)
           };
         });
+
+        const signature = mapped.map((e) => `${e.eventId}:${e.estado}`).join('|');
+        if (signature !== this.lastEventosSignature || !silent) {
+          this.lastEventosSignature = signature;
+          this.eventos = mapped;
+        }
+
         this.loadingEvents = false;
         this.cdr.detectChanges();
       },
