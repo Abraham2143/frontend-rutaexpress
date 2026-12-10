@@ -110,8 +110,42 @@ export class App implements OnInit {
         return 'Bodega';
       case 'label':
         return 'Etiqueta PDF';
+      case 'gps':
+        return 'GPS';
+      case 'catalog':
+        return 'Catálogo';
       default:
-        return 'Notificación';
+        return 'Envío';
+    }
+  }
+
+  getCategoryBg(category: RealtimeNotificationItem['category']): string {
+    switch (category) {
+      case 'warehouse':
+        return '#fef3c7';
+      case 'label':
+        return '#f3e8ff';
+      case 'gps':
+        return '#dcfce7';
+      case 'catalog':
+        return '#e0f2fe';
+      default:
+        return '#dbeafe';
+    }
+  }
+
+  getCategoryColor(category: RealtimeNotificationItem['category']): string {
+    switch (category) {
+      case 'warehouse':
+        return '#92400e';
+      case 'label':
+        return '#6b21a8';
+      case 'gps':
+        return '#166534';
+      case 'catalog':
+        return '#075985';
+      default:
+        return '#1d4ed8';
     }
   }
 

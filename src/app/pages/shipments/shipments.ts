@@ -319,7 +319,6 @@ export class Shipments implements OnInit {
   simulateGps(shipment: ShipmentResponse, forceOpen = false): void {
     if (this.simulatingShipmentId === shipment.id) return;
 
-    // Si ya está abierto para este pedido y se vuelve a presionar GPS, se cierra
     if (!forceOpen && this.activeGpsShipmentId === shipment.id) {
       this.activeGpsShipmentId = null;
       this.changeDetector.detectChanges();
@@ -564,6 +563,13 @@ export class Shipments implements OnInit {
     this.shipmentsService.createShipment(payload).subscribe({
       next: (shipment) => {
         this.shipments = [shipment, ...this.shipments];
+        this.realtimeService.pushActivity({
+          category: 'notification',
+          shipmentId: shipment.id,
+          title: `Nuevo Envío Registrado (${shipment.clienteId})`,
+          message: `Tracking #${shipment.trackingNumber} · Destino: ${shipment.direccionDestino}`,
+          dedupId: `create|${shipment.id}|${shipment.trackingNumber}`
+        });
         this.resetForm();
         this.saving = false;
         this.showModal = false;
@@ -680,15 +686,16 @@ export class Shipments implements OnInit {
     this.saving = true;
     this.errorMessage = '';
 
+    const appliedStatus = this.nextStatusToApply;
     const commentToSend =
-      this.nextStatusToApply === 'EN_RUTA' && this.statusComment.trim()
+      appliedStatus === 'EN_RUTA' && this.statusComment.trim()
         ? this.statusComment.trim()
         : undefined;
 
     this.shipmentsService
       .updateStatus(
         this.selectedShipmentForStatus.id,
-        this.nextStatusToApply,
+        appliedStatus,
         commentToSend
       )
       .subscribe({
@@ -701,6 +708,18 @@ export class Shipments implements OnInit {
             this.shipments[index] = updatedShipment;
             this.shipments = [...this.shipments];
           }
+
+          const category = appliedStatus === 'EN_BODEGA' ? 'warehouse' : 'notification';
+          const statusLabel = this.getStatusLabel(appliedStatus);
+          const obsDetail = commentToSend ? ` · Obs: ${commentToSend}` : '';
+
+          this.realtimeService.pushActivity({
+            category,
+            shipmentId: updatedShipment.id,
+            title: `Actualización de Envío #${updatedShipment.id}`,
+            message: `Estado actualizado a ${statusLabel}${obsDetail}`,
+            dedupId: `${category}|${updatedShipment.id}|${appliedStatus}`
+          });
 
           this.saving = false;
           this.closeStatusModal();
@@ -772,6 +791,16 @@ export class Shipments implements OnInit {
             this.activeGpsShipmentId = null;
           }
 
+          this.realtimeService.pushActivity({
+            category: 'notification',
+            shipmentId: updatedShipment.id,
+            title: `Envío Cancelado (${updatedShipment.clienteId})`,
+            message: reasonToSend
+              ? `Motivo: ${reasonToSend}`
+              : 'Pedido marcado como Cancelado.',
+            dedupId: `cancel|${updatedShipment.id}`
+          });
+
           this.saving = false;
           this.closeCancelModal();
           this.changeDetector.detectChanges();
@@ -797,6 +826,13 @@ export class Shipments implements OnInit {
     if (this.activeGpsShipmentId === shipment.id) {
       this.activeGpsShipmentId = null;
     }
+    this.realtimeService.pushActivity({
+      category: 'notification',
+      shipmentId: shipment.id,
+      title: `Pedido Archivado (${shipment.clienteId})`,
+      message: `Envío #${shipment.trackingNumber} ocultado de la bandeja activa.`,
+      dedupId: `archive|${shipment.id}`
+    });
     this.changeDetector.detectChanges();
   }
 

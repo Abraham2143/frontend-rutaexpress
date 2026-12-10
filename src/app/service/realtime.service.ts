@@ -10,9 +10,16 @@ export interface RealtimeEventEnvelope {
   payload: string;
 }
 
+export type RealtimeCategory =
+  | 'notification'
+  | 'warehouse'
+  | 'label'
+  | 'gps'
+  | 'catalog';
+
 export interface RealtimeNotificationItem {
   id: string;
-  category: 'notification' | 'warehouse' | 'label';
+  category: RealtimeCategory;
   title: string;
   message: string;
   shipmentId?: number | string;
@@ -44,7 +51,7 @@ export class RealtimeService implements OnDestroy {
   private historyLoaded = false;
   private manuallyClosed = false;
   private consecutiveErrors = 0;
-  private seenNotificationKeys = new Set<string>();
+  private seenActivityKeys = new Set<string>();
 
   readonly connected = signal<boolean>(false);
   readonly notifications = signal<RealtimeNotificationItem[]>([]);
@@ -83,6 +90,37 @@ export class RealtimeService implements OnDestroy {
 
   async refreshFromServer(): Promise<void> {
     await this.loadRecentHistory(false);
+  }
+
+  pushActivity(params: {
+    category: RealtimeCategory;
+    title: string;
+    message: string;
+    shipmentId?: number | string;
+    dedupId?: string;
+    read?: boolean;
+  }): void {
+    const dedupKey =
+      params.dedupId ??
+      `${params.category}|${params.shipmentId ?? ''}|${params.title}|${params.message}`;
+
+    if (this.seenActivityKeys.has(dedupKey)) {
+      return;
+    }
+    this.seenActivityKeys.add(dedupKey);
+
+    const item: RealtimeNotificationItem = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      category: params.category,
+      title: params.title,
+      message: params.message,
+      shipmentId: params.shipmentId,
+      timestamp: new Date().toISOString(),
+      read: params.read ?? false,
+      raw: {}
+    };
+
+    this.notifications.update((current) => [item, ...current].slice(0, 50));
   }
 
   disconnect(): void {
@@ -172,7 +210,7 @@ export class RealtimeService implements OnDestroy {
 
     es.addEventListener('gps', (event: MessageEvent) => {
       this.consecutiveErrors = 0;
-      this.handleIncomingGps(event.data);
+      this.handleIncomingGps(event.data, false);
     });
 
     es.onerror = () => {
@@ -233,7 +271,7 @@ export class RealtimeService implements OnDestroy {
       const newNotifications: RealtimeNotificationItem[] = [];
       for (const item of items) {
         if (item.type === 'gps') {
-          this.handleIncomingGps(item.payload);
+          this.handleIncomingGps(item.payload, initialLoad);
           continue;
         }
 
@@ -242,19 +280,23 @@ export class RealtimeService implements OnDestroy {
           item.type === 'warehouse' ||
           item.type === 'label'
         ) {
-          const dedupKey = `${item.type}|${item.timestamp}|${item.payload}`;
-          if (!this.seenNotificationKeys.has(dedupKey)) {
-            this.seenNotificationKeys.add(dedupKey);
-            newNotifications.push(
-              this.parseNotification(item.type, item.payload, item.timestamp, initialLoad)
-            );
+          const parsedItem = this.parseNotification(
+            item.type,
+            item.payload,
+            item.timestamp,
+            initialLoad
+          );
+          const dedupKey = this.buildDedupKey(parsedItem);
+          if (!this.seenActivityKeys.has(dedupKey)) {
+            this.seenActivityKeys.add(dedupKey);
+            newNotifications.push(parsedItem);
           }
         }
       }
 
       if (newNotifications.length > 0) {
         this.notifications.update((current) =>
-          [...newNotifications, ...current].slice(0, 40)
+          [...newNotifications, ...current].slice(0, 50)
         );
         if (!initialLoad) {
           this.shipmentUpdateTick.update((n) => n + 1);
@@ -270,12 +312,20 @@ export class RealtimeService implements OnDestroy {
     rawPayload: string
   ): void {
     const now = new Date().toISOString();
-    const dedupKey = `${category}|${now}|${rawPayload}`;
-    this.seenNotificationKeys.add(dedupKey);
-
     const item = this.parseNotification(category, rawPayload, now, false);
-    this.notifications.update((current) => [item, ...current].slice(0, 40));
+    const dedupKey = this.buildDedupKey(item);
+
+    if (this.seenActivityKeys.has(dedupKey)) {
+      return;
+    }
+    this.seenActivityKeys.add(dedupKey);
+
+    this.notifications.update((current) => [item, ...current].slice(0, 50));
     this.shipmentUpdateTick.update((n) => n + 1);
+  }
+
+  private buildDedupKey(item: RealtimeNotificationItem): string {
+    return `${item.category}|${item.shipmentId ?? ''}|${item.title}|${item.message}`;
   }
 
   private parseNotification(
@@ -298,23 +348,31 @@ export class RealtimeService implements OnDestroy {
       (parsed['shipmentId'] as number | string | undefined) ??
       (parsed['id'] as number | string | undefined);
 
+    const tracking = parsed['trackingNumber']
+      ? `#${String(parsed['trackingNumber'])}`
+      : shipmentId
+        ? `#${shipmentId}`
+        : '';
+
     const defaultTitles: Record<'notification' | 'warehouse' | 'label', string> = {
-      notification: 'Notificación de Envío',
-      warehouse: 'Ticket de Bodega / Picking',
+      notification: 'Actualización de Envío',
+      warehouse: 'Orden de Bodega / Picking',
       label: 'Guía / Etiqueta Generada'
     };
 
     const title =
       (parsed['subject'] as string | undefined) ??
       (parsed['title'] as string | undefined) ??
-      (shipmentId ? `${defaultTitles[category]} #${shipmentId}` : defaultTitles[category]);
+      (tracking ? `${defaultTitles[category]} ${tracking}` : defaultTitles[category]);
+
+    const statusText = parsed['status']
+      ? this.humanizeStatus(String(parsed['status']))
+      : '';
 
     const message =
       (parsed['message'] as string | undefined) ??
       (parsed['body'] as string | undefined) ??
-      (parsed['status']
-        ? `Estado actualizado a ${String(parsed['status'])}`
-        : rawPayload);
+      (statusText ? `Estado actualizado a ${statusText}` : rawPayload);
 
     return {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -328,7 +386,26 @@ export class RealtimeService implements OnDestroy {
     };
   }
 
-  private handleIncomingGps(rawPayload: string): void {
+  private humanizeStatus(status: string): string {
+    switch (status.toUpperCase()) {
+      case 'CREADO':
+        return '1. Recibido';
+      case 'ACEPTADO':
+        return '2. Confirmado';
+      case 'EN_BODEGA':
+        return '3. En sucursal';
+      case 'EN_RUTA':
+        return '4. En ruta';
+      case 'ENTREGADO':
+        return '5. Entregado';
+      case 'CANCELADO':
+        return 'Cancelado';
+      default:
+        return status;
+    }
+  }
+
+  private handleIncomingGps(rawPayload: string, initialLoad: boolean): void {
     try {
       const data = JSON.parse(rawPayload) as Record<string, unknown>;
       const shipmentId = Number(data['shipmentId'] ?? data['id']);
@@ -350,15 +427,17 @@ export class RealtimeService implements OnDestroy {
         return;
       }
 
+      const progressPercent =
+        data['progressPercent'] !== undefined
+          ? Number(data['progressPercent'])
+          : undefined;
+
       const point: GpsPoint = {
         shipmentId,
         lat,
         lng,
         speedKmh: data['speedKmh'] !== undefined ? Number(data['speedKmh']) : undefined,
-        progressPercent:
-          data['progressPercent'] !== undefined
-            ? Number(data['progressPercent'])
-            : undefined,
+        progressPercent,
         status: data['status'] ? String(data['status']) : undefined,
         timestamp: incomingTimestamp
       };
@@ -369,6 +448,19 @@ export class RealtimeService implements OnDestroy {
         [shipmentId]: point
       }));
       this.gpsUpdateTick.update((n) => n + 1);
+
+      const trackingLabel = data['trackingNumber']
+        ? `#${String(data['trackingNumber'])}`
+        : `#${shipmentId}`;
+
+      this.pushActivity({
+        category: 'gps',
+        shipmentId,
+        title: `Telemetría GPS ${trackingLabel}`,
+        message: `Coordenadas ${lat.toFixed(4)}, ${lng.toFixed(4)}${progressPercent !== undefined ? ` · Avance ${progressPercent}%` : ''}`,
+        dedupId: `gps|${shipmentId}|${incomingTimestamp}`,
+        read: initialLoad
+      });
     } catch {
       // Ignora tramas malformadas
     }
