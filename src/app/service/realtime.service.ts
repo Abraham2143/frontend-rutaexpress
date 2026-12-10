@@ -39,7 +39,9 @@ export class RealtimeService implements OnDestroy {
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
   private manuallyClosed = false;
+  private seenNotificationKeys = new Set<string>();
 
   readonly connected = signal<boolean>(false);
   readonly notifications = signal<RealtimeNotificationItem[]>([]);
@@ -57,8 +59,18 @@ export class RealtimeService implements OnDestroy {
     }
 
     this.manuallyClosed = false;
-    await this.loadRecentHistory();
+    await this.loadRecentHistory(true);
     await this.openEventSource();
+
+    if (!this.syncTimer) {
+      this.syncTimer = setInterval(() => {
+        void this.loadRecentHistory(false);
+      }, 6000);
+    }
+  }
+
+  async refreshFromServer(): Promise<void> {
+    await this.loadRecentHistory(false);
   }
 
   disconnect(): void {
@@ -66,6 +78,10 @@ export class RealtimeService implements OnDestroy {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
     }
     if (this.eventSource) {
       this.eventSource.close();
@@ -122,7 +138,7 @@ export class RealtimeService implements OnDestroy {
     });
 
     es.addEventListener('gps', (event: MessageEvent) => {
-      this.handleIncomingGps(event.data);
+      this.handleIncomingGps(event.data, true);
     });
 
     es.onerror = () => {
@@ -142,7 +158,7 @@ export class RealtimeService implements OnDestroy {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.openEventSource();
-    }, 5000);
+    }, 3000);
   }
 
   private async acquireAccessToken(): Promise<string | null> {
@@ -163,7 +179,7 @@ export class RealtimeService implements OnDestroy {
     }
   }
 
-  private async loadRecentHistory(): Promise<void> {
+  private async loadRecentHistory(initialLoad: boolean): Promise<void> {
     try {
       const url = `${API_CONFIG.baseUrl}${API_CONFIG.endpoints.realtime}/recent`;
       const items = await firstValueFrom(
@@ -173,20 +189,38 @@ export class RealtimeService implements OnDestroy {
         return;
       }
 
-      const parsed = items
-        .filter(
-          (item): item is RealtimeEventEnvelope & {
-            type: 'notification' | 'warehouse' | 'label';
-          } =>
-            item.type === 'notification' ||
-            item.type === 'warehouse' ||
-            item.type === 'label'
-        )
-        .map((item) =>
-          this.parseNotification(item.type, item.payload, item.timestamp, true)
-        );
+      this.connected.set(true);
 
-      this.notifications.set(parsed);
+      const newNotifications: RealtimeNotificationItem[] = [];
+      for (const item of items) {
+        if (item.type === 'gps') {
+          this.handleIncomingGps(item.payload, false);
+          continue;
+        }
+
+        if (
+          item.type === 'notification' ||
+          item.type === 'warehouse' ||
+          item.type === 'label'
+        ) {
+          const dedupKey = `${item.type}|${item.timestamp}|${item.payload}`;
+          if (!this.seenNotificationKeys.has(dedupKey)) {
+            this.seenNotificationKeys.add(dedupKey);
+            newNotifications.push(
+              this.parseNotification(item.type, item.payload, item.timestamp, initialLoad)
+            );
+          }
+        }
+      }
+
+      if (newNotifications.length > 0) {
+        this.notifications.update((current) =>
+          [...newNotifications, ...current].slice(0, 40)
+        );
+        if (!initialLoad) {
+          this.shipmentUpdateTick.update((n) => n + 1);
+        }
+      }
     } catch {
       // Si aún no hay historial o no hay sesión activa, continúa sin bloquear
     }
@@ -196,12 +230,11 @@ export class RealtimeService implements OnDestroy {
     category: 'notification' | 'warehouse' | 'label',
     rawPayload: string
   ): void {
-    const item = this.parseNotification(
-      category,
-      rawPayload,
-      new Date().toISOString(),
-      false
-    );
+    const now = new Date().toISOString();
+    const dedupKey = `${category}|${now}|${rawPayload}`;
+    this.seenNotificationKeys.add(dedupKey);
+
+    const item = this.parseNotification(category, rawPayload, now, false);
     this.notifications.update((current) => [item, ...current].slice(0, 40));
     this.shipmentUpdateTick.update((n) => n + 1);
   }
@@ -256,7 +289,7 @@ export class RealtimeService implements OnDestroy {
     };
   }
 
-  private handleIncomingGps(rawPayload: string): void {
+  private handleIncomingGps(rawPayload: string, triggerTick: boolean): void {
     try {
       const data = JSON.parse(rawPayload) as Record<string, unknown>;
       const shipmentId = Number(data['shipmentId'] ?? data['id']);
@@ -264,6 +297,17 @@ export class RealtimeService implements OnDestroy {
       const lng = Number(data['longitude'] ?? data['lng'] ?? data['lon']);
 
       if (!Number.isFinite(shipmentId) || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
+
+      const incomingTimestamp = data['timestamp']
+        ? String(data['timestamp'])
+        : data['occurredAt']
+          ? String(data['occurredAt'])
+          : new Date().toISOString();
+
+      const existing = this.gpsByShipment()[shipmentId];
+      if (existing && existing.timestamp === incomingTimestamp) {
         return;
       }
 
@@ -277,9 +321,7 @@ export class RealtimeService implements OnDestroy {
             ? Number(data['progressPercent'])
             : undefined,
         status: data['status'] ? String(data['status']) : undefined,
-        timestamp: data['timestamp']
-          ? String(data['timestamp'])
-          : new Date().toISOString()
+        timestamp: incomingTimestamp
       };
 
       this.latestGps.set(point);
@@ -287,7 +329,10 @@ export class RealtimeService implements OnDestroy {
         ...map,
         [shipmentId]: point
       }));
-      this.shipmentUpdateTick.update((n) => n + 1);
+
+      if (triggerTick) {
+        this.shipmentUpdateTick.update((n) => n + 1);
+      }
     } catch {
       // Ignora tramas malformadas
     }
