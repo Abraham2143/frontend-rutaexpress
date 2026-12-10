@@ -39,6 +39,7 @@ export class RealtimeService implements OnDestroy {
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private backgroundSyncTimer: ReturnType<typeof setInterval> | null = null;
   private isConnecting = false;
   private historyLoaded = false;
   private manuallyClosed = false;
@@ -50,19 +51,25 @@ export class RealtimeService implements OnDestroy {
   readonly gpsByShipment = signal<Record<number, GpsPoint>>({});
   readonly latestGps = signal<GpsPoint | null>(null);
   readonly shipmentUpdateTick = signal<number>(0);
+  readonly gpsUpdateTick = signal<number>(0);
 
   readonly unreadCount = computed(() =>
     this.notifications().filter((item) => !item.read).length
   );
 
   async connect(): Promise<void> {
-    if (API_CONFIG.useMocks || this.eventSource || this.isConnecting) {
+    if (API_CONFIG.useMocks) {
+      return;
+    }
+
+    this.manuallyClosed = false;
+    this.startBackgroundSync();
+
+    if (this.eventSource || this.isConnecting) {
       return;
     }
 
     this.isConnecting = true;
-    this.manuallyClosed = false;
-
     try {
       if (!this.historyLoaded) {
         this.historyLoaded = true;
@@ -85,6 +92,10 @@ export class RealtimeService implements OnDestroy {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.backgroundSyncTimer) {
+      clearInterval(this.backgroundSyncTimer);
+      this.backgroundSyncTimer = null;
+    }
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -106,6 +117,17 @@ export class RealtimeService implements OnDestroy {
 
   ngOnDestroy(): void {
     this.disconnect();
+  }
+
+  private startBackgroundSync(): void {
+    if (this.backgroundSyncTimer) {
+      return;
+    }
+    this.backgroundSyncTimer = setInterval(() => {
+      if (this.manuallyClosed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void this.loadRecentHistory(false);
+    }, 3000);
   }
 
   private async openEventSource(): Promise<void> {
@@ -150,7 +172,7 @@ export class RealtimeService implements OnDestroy {
 
     es.addEventListener('gps', (event: MessageEvent) => {
       this.consecutiveErrors = 0;
-      this.handleIncomingGps(event.data, true);
+      this.handleIncomingGps(event.data);
     });
 
     es.onerror = () => {
@@ -211,7 +233,7 @@ export class RealtimeService implements OnDestroy {
       const newNotifications: RealtimeNotificationItem[] = [];
       for (const item of items) {
         if (item.type === 'gps') {
-          this.handleIncomingGps(item.payload, false);
+          this.handleIncomingGps(item.payload);
           continue;
         }
 
@@ -239,7 +261,7 @@ export class RealtimeService implements OnDestroy {
         }
       }
     } catch {
-      // Si aún no hay historial o no hay sesión activa, continúa sin bloquear
+      // Continúa sin bloquear
     }
   }
 
@@ -306,7 +328,7 @@ export class RealtimeService implements OnDestroy {
     };
   }
 
-  private handleIncomingGps(rawPayload: string, triggerTick: boolean): void {
+  private handleIncomingGps(rawPayload: string): void {
     try {
       const data = JSON.parse(rawPayload) as Record<string, unknown>;
       const shipmentId = Number(data['shipmentId'] ?? data['id']);
@@ -346,10 +368,7 @@ export class RealtimeService implements OnDestroy {
         ...map,
         [shipmentId]: point
       }));
-
-      if (triggerTick) {
-        this.shipmentUpdateTick.update((n) => n + 1);
-      }
+      this.gpsUpdateTick.update((n) => n + 1);
     } catch {
       // Ignora tramas malformadas
     }
