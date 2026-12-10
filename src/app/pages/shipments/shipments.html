@@ -191,7 +191,7 @@
         </select>
       </section>
 
-      <!-- PANEL DE RASTREO GPS EN VIVO (KAFKA -> SSE) -->
+      <!-- PANEL DE RASTREO GPS EN VIVO -->
       <section
         *ngIf="activeGpsPoint as gps"
         style="background: #ffffff; border: 1px solid #bfdbfe; border-radius: 14px; padding: 16px 18px; margin-bottom: 18px; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.08);"
@@ -200,18 +200,18 @@
           <div>
             <div style="display: flex; align-items: center; gap: 8px;">
               <span style="background: #dbeafe; color: #1d4ed8; font-weight: 700; font-size: 11px; padding: 3px 9px; border-radius: 999px;">
-                ● GPS EN VIVO (KAFKA)
+                ● GPS EN VIVO
               </span>
               <strong style="font-size: 15px; color: #0f172a;">
                 {{ activeGpsShipment ? activeGpsShipment.clienteId + ' (#' + activeGpsShipment.trackingNumber + ')' : 'Envío #' + gps.shipmentId }}
               </strong>
             </div>
             <small style="color: #475569; display: block; margin-top: 3px;">
-              {{ activeGpsShipment ? 'Destino: ' + activeGpsShipment.direccionDestino + ' · Destinatario: ' + activeGpsShipment.destinatarioNombre : 'Telemetría recibida desde Kafka en tiempo real' }}
+              {{ activeGpsShipment ? 'Destino: ' + activeGpsShipment.direccionDestino + ' · Destinatario: ' + activeGpsShipment.destinatarioNombre : 'Telemetría recibida en tiempo real' }}
             </small>
           </div>
 
-          <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #334155;">
+          <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 12px; color: #334155;">
             <span><strong>Lat/Lng:</strong> {{ gps.lat | number:'1.5-5' }}, {{ gps.lng | number:'1.5-5' }}</span>
             <span *ngIf="gps.speedKmh !== undefined"><strong>Velocidad:</strong> {{ gps.speedKmh }} km/h</span>
             <span *ngIf="gps.progressPercent !== undefined"><strong>Avance:</strong> {{ gps.progressPercent }}%</span>
@@ -316,14 +316,17 @@
                     {{ getActionLabel(shipment.status) }}
                   </button>
 
-                  <!-- BOTÓN GPS EN VIVO -->
+                  <!-- BOTÓN GPS EN VIVO (TOGGLE) -->
                   <button
                     *ngIf="shipment.status !== 'CANCELADO'"
                     type="button"
                     [disabled]="simulatingShipmentId === shipment.id"
                     (click)="simulateGps(shipment)"
-                    style="padding: 6px 10px; border-radius: 8px; border: 1px solid #bfdbfe; background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 600; cursor: pointer;"
-                    title="Ver rastreo GPS en tiempo real"
+                    [style.background]="activeGpsShipmentId === shipment.id ? '#2563eb' : '#eff6ff'"
+                    [style.color]="activeGpsShipmentId === shipment.id ? '#ffffff' : '#1d4ed8'"
+                    [style.borderColor]="activeGpsShipmentId === shipment.id ? '#1d4ed8' : '#bfdbfe'"
+                    style="padding: 6px 10px; border-radius: 8px; border: 1px solid; font-size: 12px; font-weight: 600; cursor: pointer;"
+                    title="Mostrar u ocultar rastreo GPS en tiempo real"
                   >
                     {{ simulatingShipmentId === shipment.id ? 'GPS...' : 'GPS' }}
                   </button>
@@ -762,7 +765,7 @@
           *ngIf="selectedShipmentForDetail.status !== 'CANCELADO'"
           type="button"
           [disabled]="simulatingShipmentId === selectedShipmentForDetail.id"
-          (click)="simulateGps(selectedShipmentForDetail); closeDetailModal()"
+          (click)="simulateGps(selectedShipmentForDetail, true); closeDetailModal()"
           style="padding: 10px 16px; border-radius: 10px; border: 1px solid #bfdbfe; background: #eff6ff; color: #1d4ed8; font-weight: 600; cursor: pointer;"
         >
           GPS

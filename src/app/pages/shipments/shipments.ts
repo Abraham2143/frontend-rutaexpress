@@ -54,7 +54,7 @@ export class Shipments implements OnInit {
   errorMessage = '';
 
   /* =====================================================
-     SIMULACIÓN GPS EN TIEMPO REAL
+     SEGUIMIENTO GPS EN TIEMPO REAL
   ===================================================== */
   simulatingShipmentId: number | null = null;
   activeGpsShipmentId: number | null = null;
@@ -150,10 +150,6 @@ export class Shipments implements OnInit {
   ) {
     effect(() => {
       const tick = this.realtimeService.shipmentUpdateTick();
-      const latest = this.realtimeService.latestGps();
-      if (latest) {
-        this.activeGpsShipmentId = latest.shipmentId;
-      }
       if (tick > 0) {
         this.refreshShipmentsSilently();
       }
@@ -277,7 +273,10 @@ export class Shipments implements OnInit {
       },
       error: (error) => {
         console.error('Error cargando envíos:', error);
-        this.errorMessage = 'No fue posible cargar los envíos.';
+        this.errorMessage = this.getErrorMessage(
+          error,
+          'No fue posible cargar los envíos.'
+        );
         this.loading = false;
         this.changeDetector.detectChanges();
       }
@@ -309,10 +308,17 @@ export class Shipments implements OnInit {
   }
 
   /* =====================================================
-     SIMULACIÓN Y SEGUIMIENTO GPS EN VIVO
+     SEGUIMIENTO GPS EN VIVO (ABRIR / CERRAR AL PRESIONAR)
   ===================================================== */
-  simulateGps(shipment: ShipmentResponse): void {
+  simulateGps(shipment: ShipmentResponse, forceOpen = false): void {
     if (this.simulatingShipmentId === shipment.id) return;
+
+    // Si ya está abierto para este pedido y se vuelve a presionar GPS, se cierra
+    if (!forceOpen && this.activeGpsShipmentId === shipment.id) {
+      this.activeGpsShipmentId = null;
+      this.changeDetector.detectChanges();
+      return;
+    }
 
     this.simulatingShipmentId = shipment.id;
     this.activeGpsShipmentId = shipment.id;
@@ -322,14 +328,14 @@ export class Shipments implements OnInit {
       next: () => {
         this.simulatingShipmentId = null;
         this.changeDetector.detectChanges();
-        setTimeout(() => void this.realtimeService.refreshFromServer(), 600);
-        setTimeout(() => void this.realtimeService.refreshFromServer(), 1500);
+        setTimeout(() => void this.realtimeService.refreshFromServer(), 500);
+        setTimeout(() => void this.realtimeService.refreshFromServer(), 1300);
       },
       error: (error) => {
-        console.error('Error iniciando simulación GPS:', error);
+        console.error('Error consultando GPS:', error);
         this.errorMessage = this.getErrorMessage(
           error,
-          'No fue posible iniciar la simulación GPS.'
+          'No fue posible obtener la ubicación GPS.'
         );
         this.simulatingShipmentId = null;
         this.changeDetector.detectChanges();
@@ -338,11 +344,11 @@ export class Shipments implements OnInit {
   }
 
   get activeGpsPoint(): GpsPoint | null {
-    const gpsMap = this.realtimeService.gpsByShipment();
-    if (this.activeGpsShipmentId && gpsMap[this.activeGpsShipmentId]) {
-      return gpsMap[this.activeGpsShipmentId];
+    if (this.activeGpsShipmentId === null) {
+      return null;
     }
-    return this.realtimeService.latestGps();
+    const gpsMap = this.realtimeService.gpsByShipment();
+    return gpsMap[this.activeGpsShipmentId] ?? null;
   }
 
   get activeGpsShipment(): ShipmentResponse | null {
@@ -742,6 +748,10 @@ export class Shipments implements OnInit {
             this.shipments = [...this.shipments];
           }
 
+          if (this.activeGpsShipmentId === updatedShipment.id) {
+            this.activeGpsShipmentId = null;
+          }
+
           this.saving = false;
           this.closeCancelModal();
           this.changeDetector.detectChanges();
@@ -759,90 +769,126 @@ export class Shipments implements OnInit {
   }
 
   /* =====================================================
-     ELIMINAR DE LA VISTA (PEDIDOS YA FINALIZADOS)
+     ELIMINAR DE VISTA PEDIDO FINALIZADO
   ===================================================== */
   deleteShipment(shipment: ShipmentResponse): void {
-    if (!this.canChangeStatus && !this.canCreateShipment) return;
-
-    const confirmed = window.confirm(
-      `¿Ocultar de la lista el pedido "${shipment.clienteId}" (#${shipment.trackingNumber})?`
-    );
-
-    if (!confirmed) return;
-
-    this.errorMessage = '';
     this.saveDeletedId(shipment.id);
-    this.shipments = this.shipments.filter(item => item.id !== shipment.id);
+    this.shipments = this.shipments.filter(s => s.id !== shipment.id);
+    if (this.activeGpsShipmentId === shipment.id) {
+      this.activeGpsShipmentId = null;
+    }
     this.changeDetector.detectChanges();
   }
 
   /* =====================================================
-     UTILIDADES DE ESTADO Y FORMATO
+     HELPERS DE FORMATO Y ESTADOS
   ===================================================== */
+  getServiceName(servicioId: number): string {
+    const found = this.catalogServices.find(
+      s => Number(s.id) === Number(servicioId)
+    );
+    return found?.nombre || found?.name || 'Estándar';
+  }
+
+  getStatusLabel(status: ShipmentStatus | null): string {
+    switch (status) {
+      case 'CREADO':
+        return '1. Recibido';
+      case 'ACEPTADO':
+        return '2. Confirmado';
+      case 'EN_BODEGA':
+        return '3. En sucursal';
+      case 'EN_RUTA':
+        return '4. En ruta';
+      case 'ENTREGADO':
+        return '5. Entregado';
+      case 'CANCELADO':
+        return 'Cancelado';
+      default:
+        return 'Pendiente';
+    }
+  }
+
   getNextStatus(status: ShipmentStatus): ShipmentStatus | null {
     switch (status) {
-      case 'CREADO': return 'ACEPTADO';
-      case 'ACEPTADO': return 'EN_BODEGA';
-      case 'EN_BODEGA': return 'EN_RUTA';
-      case 'EN_RUTA': return 'ENTREGADO';
-      default: return null;
+      case 'CREADO':
+        return 'ACEPTADO';
+      case 'ACEPTADO':
+        return 'EN_BODEGA';
+      case 'EN_BODEGA':
+        return 'EN_RUTA';
+      case 'EN_RUTA':
+        return 'ENTREGADO';
+      default:
+        return null;
     }
   }
 
   getActionLabel(status: ShipmentStatus): string {
     switch (status) {
-      case 'CREADO': return 'Confirmar pedido';
-      case 'ACEPTADO': return 'Ingresar a sucursal';
-      case 'EN_BODEGA': return 'Retiro chofer (Ruta)';
-      case 'EN_RUTA': return 'Marcar entregado';
-      case 'ENTREGADO': return 'Completado';
-      case 'CANCELADO': return 'Cancelado';
+      case 'CREADO':
+        return 'Confirmar';
+      case 'ACEPTADO':
+        return 'A sucursal';
+      case 'EN_BODEGA':
+        return 'Despachar';
+      case 'EN_RUTA':
+        return 'Entregar';
+      case 'ENTREGADO':
+        return 'Completado';
+      case 'CANCELADO':
+        return 'Cancelado';
+      default:
+        return 'Avanzar';
     }
   }
 
-  getStatusLabel(status: ShipmentStatus | null): string {
-    if (!status) return '-';
-    switch (status) {
-      case 'CREADO': return '1. Recibido (Pendiente)';
-      case 'ACEPTADO': return '2. Confirmado';
-      case 'EN_BODEGA': return '3. En sucursal';
-      case 'EN_RUTA': return '4. En ruta';
-      case 'ENTREGADO': return '5. Entregado';
-      case 'CANCELADO': return 'Cancelado';
-    }
+  formatDate(dateStr?: string | null): string {
+    if (!dateStr) return '-';
+    const parsed = new Date(dateStr);
+    if (Number.isNaN(parsed.getTime())) return dateStr;
+    return parsed
+      .toLocaleDateString('es-CL', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      })
+      .replace(/\//g, '-');
   }
 
-  getServiceName(servicioId: number): string {
-    const found = this.catalogServices.find(s => s.id === servicioId);
-    if (found) {
-      return found.nombre || found.name || `Servicio #${servicioId}`;
-    }
-    return `Servicio #${servicioId}`;
-  }
-
-  formatDate(date: string | null): string {
-    if (!date) return '-';
-    const parsedDate = new Date(date);
-    if (Number.isNaN(parsedDate.getTime())) return date;
-    return parsedDate.toLocaleDateString('es-CL');
-  }
-
-  formatDateTime(date: string | null): string {
-    if (!date) return '-';
-    const parsedDate = new Date(date);
-    if (Number.isNaN(parsedDate.getTime())) return date;
-    return parsedDate.toLocaleString('es-CL', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
+  formatDateTime(dateStr?: string | null): string {
+    if (!dateStr) return 'Pendiente';
+    const parsed = new Date(dateStr);
+    if (Number.isNaN(parsed.getTime())) return dateStr;
+    return parsed
+      .toLocaleString('es-CL', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+      .replace(/\//g, '-');
   }
 
   private getErrorMessage(error: any, fallback: string): string {
-    if (typeof error?.error === 'string') return error.error;
-    if (error?.error?.message) return error.error.message;
+    if (error?.status === 502 || error?.status === 503 || error?.status === 504) {
+      return 'El servicio está temporalmente no disponible. Intenta nuevamente en unos segundos.';
+    }
+
+    const body = error?.error;
+    if (body && typeof body === 'object') {
+      return body.message || body.detail || body.error || fallback;
+    }
+
+    if (typeof body === 'string') {
+      const trimmed = body.trim();
+      if (trimmed.toLowerCase().includes('<html') || trimmed.toLowerCase().includes('<!doctype')) {
+        return fallback;
+      }
+      return trimmed || fallback;
+    }
+
     return fallback;
   }
 }
