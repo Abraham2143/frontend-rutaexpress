@@ -31,6 +31,12 @@ export interface GpsPoint {
   shipmentId: number;
   lat: number;
   lng: number;
+  originLat?: number;
+  originLng?: number;
+  destLat?: number;
+  destLng?: number;
+  direccionOrigen?: string;
+  direccionDestino?: string;
   speedKmh?: number;
   progressPercent?: number;
   status?: string;
@@ -499,6 +505,12 @@ export class RealtimeService implements OnDestroy {
         shipmentId,
         lat,
         lng,
+        originLat: data['originLat'] !== undefined ? Number(data['originLat']) : undefined,
+        originLng: data['originLng'] !== undefined ? Number(data['originLng']) : undefined,
+        destLat: data['destLat'] !== undefined ? Number(data['destLat']) : undefined,
+        destLng: data['destLng'] !== undefined ? Number(data['destLng']) : undefined,
+        direccionOrigen: data['direccionOrigen'] ? String(data['direccionOrigen']) : undefined,
+        direccionDestino: data['direccionDestino'] ? String(data['direccionDestino']) : undefined,
         speedKmh: data['speedKmh'] !== undefined ? Number(data['speedKmh']) : undefined,
         progressPercent:
           data['progressPercent'] !== undefined

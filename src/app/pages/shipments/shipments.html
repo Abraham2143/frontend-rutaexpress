@@ -196,27 +196,87 @@
         *ngIf="activeGpsPoint as gps"
         style="background: #ffffff; border: 1px solid #bfdbfe; border-radius: 14px; padding: 16px 18px; margin-bottom: 18px; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.08);"
       >
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
           <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <span style="background: #dbeafe; color: #1d4ed8; font-weight: 700; font-size: 11px; padding: 3px 9px; border-radius: 999px;">
                 ● GPS EN VIVO
               </span>
               <strong style="font-size: 15px; color: #0f172a;">
                 {{ activeGpsShipment ? activeGpsShipment.clienteId + ' (#' + activeGpsShipment.trackingNumber + ')' : 'Envío #' + gps.shipmentId }}
               </strong>
+              <span
+                *ngIf="activeGpsShipment"
+                style="font-size: 12px; color: #475569;"
+              >
+                · Destinatario: <strong>{{ activeGpsShipment.destinatarioNombre }}</strong>
+              </span>
             </div>
-            <small style="color: #475569; display: block; margin-top: 3px;">
-              {{ activeGpsShipment ? 'Destino: ' + activeGpsShipment.direccionDestino + ' · Destinatario: ' + activeGpsShipment.destinatarioNombre : 'Telemetría recibida en tiempo real' }}
-            </small>
+
+            <!-- RUTA ORIGEN -> DESTINO -->
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: #334155;">
+              <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 6px;">
+                <strong>Origen:</strong> {{ activeGpsShipment?.direccionOrigen || gps.direccionOrigen || 'Origen registrado' }}
+              </span>
+              <span style="color: #2563eb; font-weight: 700;">→</span>
+              <span style="background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 3px 8px; border-radius: 6px;">
+                <strong>Destino:</strong> {{ activeGpsShipment?.direccionDestino || gps.direccionDestino || 'Destino registrado' }}
+              </span>
+            </div>
           </div>
 
-          <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 12px; color: #334155;">
-            <span><strong>Lat/Lng:</strong> {{ gps.lat | number:'1.5-5' }}, {{ gps.lng | number:'1.5-5' }}</span>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center; font-size: 12px; color: #334155;">
+            <span>
+              <strong>Pin ({{ getFocusedCoords(gps).label }}):</strong>
+              {{ getFocusedCoords(gps).lat | number:'1.5-5' }}, {{ getFocusedCoords(gps).lng | number:'1.5-5' }}
+            </span>
             <span *ngIf="gps.speedKmh !== undefined"><strong>Velocidad:</strong> {{ gps.speedKmh }} km/h</span>
             <span *ngIf="gps.progressPercent !== undefined"><strong>Avance:</strong> {{ gps.progressPercent }}%</span>
-            <span><strong>Actualizado:</strong> {{ formatDateTime(gps.timestamp) }}</span>
+            <a
+              [href]="getExternalRouteUrl(gps, activeGpsShipment)"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="color: #2563eb; font-weight: 600; text-decoration: none;"
+            >
+              Ver ruta completa ↗
+            </a>
           </div>
+        </div>
+
+        <!-- SELECTOR DE VISTA DEL MAPA: DESTINO / VEHÍCULO EN RUTA / ORIGEN -->
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+          <button
+            type="button"
+            (click)="setGpsMapFocus('destination')"
+            [style.background]="gpsMapFocus === 'destination' ? '#059669' : '#f8fafc'"
+            [style.color]="gpsMapFocus === 'destination' ? '#ffffff' : '#334155'"
+            [style.borderColor]="gpsMapFocus === 'destination' ? '#059669' : '#cbd5e1'"
+            style="padding: 5px 12px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 600; cursor: pointer;"
+          >
+            Destino (Destinatario)
+          </button>
+
+          <button
+            type="button"
+            (click)="setGpsMapFocus('current')"
+            [style.background]="gpsMapFocus === 'current' ? '#2563eb' : '#f8fafc'"
+            [style.color]="gpsMapFocus === 'current' ? '#ffffff' : '#334155'"
+            [style.borderColor]="gpsMapFocus === 'current' ? '#2563eb' : '#cbd5e1'"
+            style="padding: 5px 12px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 600; cursor: pointer;"
+          >
+            Vehículo en ruta ({{ gps.progressPercent ?? 0 }}%)
+          </button>
+
+          <button
+            type="button"
+            (click)="setGpsMapFocus('origin')"
+            [style.background]="gpsMapFocus === 'origin' ? '#475569' : '#f8fafc'"
+            [style.color]="gpsMapFocus === 'origin' ? '#ffffff' : '#334155'"
+            [style.borderColor]="gpsMapFocus === 'origin' ? '#475569' : '#cbd5e1'"
+            style="padding: 5px 12px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 600; cursor: pointer;"
+          >
+            Origen (Salida)
+          </button>
         </div>
 
         <div
@@ -232,7 +292,7 @@
         <iframe
           [src]="getGpsMapUrl(gps)"
           width="100%"
-          height="260"
+          height="270"
           loading="lazy"
           style="border: 1px solid #e2e8f0; border-radius: 10px; display: block;"
           title="Mapa GPS en tiempo real"
