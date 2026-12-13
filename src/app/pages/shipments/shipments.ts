@@ -58,6 +58,7 @@ export class Shipments implements OnInit {
   ===================================================== */
   simulatingShipmentId: number | null = null;
   activeGpsShipmentId: number | null = null;
+  gpsMapFocus: 'destination' | 'current' | 'origin' = 'destination';
   private cachedMapShipmentId: number | null = null;
   private cachedMapCoords = '';
   private cachedMapUrl: SafeResourceUrl | null = null;
@@ -316,6 +317,9 @@ export class Shipments implements OnInit {
   /* =====================================================
      SEGUIMIENTO GPS EN VIVO (ABRIR / CERRAR AL PRESIONAR)
   ===================================================== */
+  /* =====================================================
+     SEGUIMIENTO GPS EN VIVO (ABRIR / CERRAR AL PRESIONAR)
+  ===================================================== */
   simulateGps(shipment: ShipmentResponse, forceOpen = false): void {
     if (this.simulatingShipmentId === shipment.id) return;
 
@@ -330,6 +334,10 @@ export class Shipments implements OnInit {
 
     this.simulatingShipmentId = shipment.id;
     this.activeGpsShipmentId = shipment.id;
+    this.gpsMapFocus =
+      shipment.status === 'EN_RUTA' || shipment.status === 'ENTREGADO'
+        ? 'current'
+        : 'destination';
     this.errorMessage = '';
 
     this.shipmentsService.simulateGps(shipment.id).subscribe({
@@ -362,6 +370,12 @@ export class Shipments implements OnInit {
     });
   }
 
+  setGpsMapFocus(focus: 'destination' | 'current' | 'origin'): void {
+    this.gpsMapFocus = focus;
+    this.cachedMapCoords = '';
+    this.changeDetector.detectChanges();
+  }
+
   get activeGpsPoint(): GpsPoint | null {
     if (this.activeGpsShipmentId === null) {
       return null;
@@ -380,8 +394,31 @@ export class Shipments implements OnInit {
     return this.realtimeService.gpsByShipment()[shipmentId] ?? null;
   }
 
+  getFocusedCoords(point: GpsPoint): { lat: number; lng: number; label: string } {
+    if (this.gpsMapFocus === 'destination') {
+      return {
+        lat: point.destLat ?? point.lat,
+        lng: point.destLng ?? point.lng,
+        label: 'Destino de entrega (Destinatario)'
+      };
+    }
+    if (this.gpsMapFocus === 'origin') {
+      return {
+        lat: point.originLat ?? point.lat,
+        lng: point.originLng ?? point.lng,
+        label: 'Punto de origen / salida'
+      };
+    }
+    return {
+      lat: point.lat,
+      lng: point.lng,
+      label: 'Posición actual del vehículo'
+    };
+  }
+
   getGpsMapUrl(point: GpsPoint): SafeResourceUrl {
-    const coordsKey = `${point.lat.toFixed(5)},${point.lng.toFixed(5)}`;
+    const focused = this.getFocusedCoords(point);
+    const coordsKey = `${this.gpsMapFocus}|${focused.lat.toFixed(5)},${focused.lng.toFixed(5)}`;
     if (
       this.cachedMapUrl &&
       this.cachedMapShipmentId === point.shipmentId &&
@@ -390,17 +427,27 @@ export class Shipments implements OnInit {
       return this.cachedMapUrl;
     }
 
-    const delta = 0.012;
-    const minLng = point.lng - delta;
-    const minLat = point.lat - delta;
-    const maxLng = point.lng + delta;
-    const maxLat = point.lat + delta;
+    const delta = 0.015;
+    const minLng = focused.lng - delta;
+    const minLat = focused.lat - delta;
+    const maxLng = focused.lng + delta;
+    const maxLat = focused.lat + delta;
 
-    const rawUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${point.lat}%2C${point.lng}`;
+    const rawUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${focused.lat}%2C${focused.lng}`;
     this.cachedMapShipmentId = point.shipmentId;
     this.cachedMapCoords = coordsKey;
     this.cachedMapUrl = this.sanitizer.bypassSecurityTrustResourceUrl(rawUrl);
     return this.cachedMapUrl;
+  }
+
+  getExternalRouteUrl(point: GpsPoint, shipment?: ShipmentResponse | null): string {
+    const origin = encodeURIComponent(
+      shipment?.direccionOrigen || point.direccionOrigen || `${point.originLat ?? point.lat},${point.originLng ?? point.lng}`
+    );
+    const dest = encodeURIComponent(
+      shipment?.direccionDestino || point.direccionDestino || `${point.destLat ?? point.lat},${point.destLng ?? point.lng}`
+    );
+    return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}&travelmode=driving`;
   }
 
   /* =====================================================
